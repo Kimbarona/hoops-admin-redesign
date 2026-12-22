@@ -1647,9 +1647,167 @@
     });
   };
 
+  /* ---------- Tracker items of 22 Dec 2026: PEME-31, PEME-47, PEME-48, CARE-10, CARE-11, HOME-05.
+     These run after the page's own code. actFirst wins over the page's own buttons. ---------- */
+  const actFirst = (test, fn) => acts.unshift([test, fn]);
+  const extras = {};
+  const LB = { done: 12, total: 48, crDone: 2, crTotal: 6 };
+  const lbCount = () => {
+    const mine = Object.values(S.lookback || {});
+    return { done: LB.done + mine.length, cr: LB.crDone + mine.filter(x => x.cr).length };
+  };
+  const today = () => '18 Jan 2027';
+
+  /* CARE-11: Look-back review */
+  extras.CareOpsLookback = () => {
+    S.lookback = S.lookback || {};
+    const rows = $$('tbody tr'), name = r => txt(leaves(r.children[0])[0]), cr = r => r.dataset.cr === 'true', done = r => !!S.lookback[name(r)];
+    const T = { All: () => true, 'Clinical review': r => cr(r) && !done(r), 'Red only': r => !cr(r) && !done(r), Reviewed: done };
+    let tab = 'All';
+    const run = filters({ rows, tests: [r => T[tab](r)], empty: 'Nobody here in the sample list.' });
+    function draw() {
+      const c = lbCount();
+      $('#lb-done').textContent = `${c.done} of ${LB.total} reviewed`;
+      $('#lb-split').textContent = `Clinical review: ${c.cr} of ${LB.crTotal}. Red only: ${c.done - c.cr} of ${LB.total - LB.crTotal}.`;
+      $('#lb-bar').style.width = c.done / LB.total * 100 + '%';
+      const days = Math.ceil((LB.total - c.done) / 20);
+      $('#lb-pace').textContent = (c.done === LB.total ? 'Everyone is reviewed. ' : `At about 20 reviews a day, the rest takes about ${days} working day${days > 1 ? 's' : ''}. `) + 'Clinical review (CR) results are reviewed by Ms. Mikaela first.';
+      rows.forEach(r => {
+        const x = S.lookback[name(r)];
+        r.querySelector('.lb-out').textContent = x ? `${x.how}. ${x.note}` : 'Not reviewed';
+        const b = $('button', r);
+        b.textContent = x ? 'Reviewed' : 'Review';
+        b.disabled = !!x;
+      });
+      countTabs('Filter look-back', rows, (r, k) => T[k](r));
+      run();
+    }
+    act(/^(All|Clinical review|Red only|Reviewed) \(\d+\)$/, b => { press(b); tab = tabKey(b); run(); });
+    act('Review', async b => {
+      const r = b.closest('tr'), n = name(r);
+      const v = await ask({
+        title: 'Look-back review: ' + n,
+        text: [txt(r.children[1]).replace(/ (Red|Orange|Green)( CR)?$/, '') + ', ' + txt(r.children[2]) + '.', cr(r) ? 'Clinical review: Ms. Mikaela reviews this one.' : 'Contact the person, then record what happened.'],
+        pick: ['What happened', ['Contacted, re-test needed', 'Contacted, already treated', 'Contacted, no action needed', 'Not reachable', 'Left the company']],
+        field: 'Note', ok: 'Save review'
+      });
+      if (!v) return;
+      S.lookback[n] = { how: v[0], note: v[1], cr: cr(r) };
+      log(`Look-back review of ${n}: ${v[0].toLowerCase()}`, 'Care Ops', cr(r) ? 'Clinical reviewer' : 'Andrea Salonga');
+      save();
+      draw();
+      toast(v[0] === 'Contacted, re-test needed' ? `Saved. A follow-up for ${n} is added in This week.` : 'Saved. The review is in the history of the user.');
+    });
+    draw();
+  };
+  extras.Company = () => {
+    const sd = $('#sd'), lb = $('#lb');
+    act(/^Save/, () => {
+      if (dateOf(lb.value) && dateOf(sd.value) && dateOf(lb.value) >= dateOf(sd.value)) { lb.focus(); return toast('The look-back date must be before the start date.'); }
+      rememberForm();
+      log('Changed the care program dates', 'Corporate', 'Admin staff');
+      toast('Saved. The start date stays the same, so Home alerts and KPIs do not change.');
+    });
+  };
+
+  /* HOME-05 and the look-back progress on Home */
+  extras.Home = () => {
+    $('#lb-home').textContent = `${lbCount().done} of ${LB.total}`;
+    const per = $('#p'), helped = () => {
+      const i = per.selectedIndex;
+      $('#helped-n').textContent = [17, 21, 38][i];
+      $('#helped-sub').textContent = ['this month, 9 days on average', 'last month, 11 days on average', 'this year, 10 days on average'][i];
+    };
+    per.addEventListener('input', helped);
+    helped();
+  };
+
+  /* PEME-47: name check before the values are read */
+  extras.PemeAnalyse = () => {
+    const r = $('.name-check tr[data-mismatch]'), msg = $('#nc-msg');
+    let open = !!r;
+    const close = (html, text) => {
+      open = false;
+      $('.nc-state', r).innerHTML = html;
+      r.lastElementChild.textContent = '';
+      msg.className = 'lab-muted';
+      msg.textContent = text;
+    };
+    actFirst('Next: check the values', () => (open ? (toast('Check the file of another name first.'), r.scrollIntoView({ block: 'center' })) : go('PemeReview')));
+    actFirst('Remove this file', () => {
+      close('<span class="lv lv-none"><span>Removed</span></span>', 'The file of another person was removed. Ask the clinic for the right X-ray.');
+      log('Removed a PEME file with another name (Chest X-ray.png)', 'PEME bookings');
+    });
+    actFirst('Same person, continue', async () => {
+      const v = await ask({ title: 'Same person?', text: 'The name and birthday on the file are different from the booking. Say why it is still the same person. This is kept in the history.', field: 'Reason', ok: 'Continue' });
+      if (!v) return;
+      close('<span class="lv lv-orange"><span>Checked by staff</span></span>', 'Checked. The reason is kept in the history of the booking.');
+      log(`Kept a PEME file with another name: ${v}`, 'PEME bookings');
+    });
+  };
+
+  /* PEME-31 and PEME-48: decimals and the tests in words */
+  extras.PemeReview = () => {
+    for (const id of ['vh', 'vw']) {
+      const f = $('#' + id);
+      f?.addEventListener('input', () => f.setAttribute('aria-invalid', !/^\d+(\.\d+)?$/.test(f.value.trim())));
+    }
+    $$('.other-tests select').forEach(s => s.addEventListener('input', () => s.classList.toggle('ot-flag', s.selectedIndex > 0)));
+    $$('.other-tests select').forEach(s => s.classList.toggle('ot-flag', s.selectedIndex > 0));
+  };
+
+  /* CARE-10: close a flag with a reason, follow-up results never overwrite the booking */
+  const REASONS = ['Follow-up result is normal', 'Treated by own doctor', 'Doctor reviewed, no action needed', 'Patient declined', 'Other'];
+  extras.PatientPeme = () => {
+    const hist = $('.fl-history'), add = t => { const li = document.createElement('li'); li.textContent = `${today()}: ${t}`; hist.prepend(li); };
+    actFirst('Close flag', async b => {
+      const r = b.closest('tr'), test = txt(r.children[0]), isCr = r.dataset.cr === 'true';
+      const v = await ask({ title: (isCr ? 'Close the clinical review: ' : 'Close the flag: ') + test, text: isCr ? 'Only the clinical reviewer (Ms. Mikaela) closes a CR flag. It is internal and not shown in the app.' : 'A note is enough as proof. Add a follow-up result if there is one.', pick: ['Reason', REASONS], field: 'Note', ok: 'Close flag' });
+      if (!v) return;
+      r.querySelector('.fl-state').textContent = `Closed today: ${v[0].toLowerCase()}`;
+      b.disabled = true;
+      b.textContent = 'Closed';
+      add(`${test} flag closed by ${isCr ? 'Ms. Mikaela (clinical reviewer)' : 'Andrea Salonga'}. ${v[0]}. ${v[1]}`);
+      log(`Closed the ${test} flag of Ramon Delgado: ${v[0].toLowerCase()}`, 'User details', isCr ? 'Clinical reviewer' : 'Andrea Salonga');
+      toast('The flag is closed. It is kept in the flag history.');
+    });
+    actFirst('Add a follow-up result', async () => {
+      const v = await ask({ title: 'Add a follow-up result', text: 'For a re-test after the PEME. It is saved as a new result with its own date. The original PEME booking is not changed.', pick: ['Test', ['Fasting glucose', 'Creatinine', 'Total cholesterol']], field: 'Result and date, for example 95 mg/dL on 2 Feb 2027', ok: 'Add result' });
+      if (!v) return;
+      add(`Follow-up result added for ${v[0]}: ${v[1]}. The flag can now be closed with "Follow-up result is normal".`);
+      log(`Added a follow-up result for ${v[0]} of Ramon Delgado`, 'User details');
+      toast('Follow-up result added. The PEME booking is not changed.');
+    });
+  };
+
+  /* CARE-10: Goal completed in the health plan */
+  extras.HealthPlan = () => {
+    const goals = $$('table').find(t => /Goals/.test(t.getAttribute('aria-label') || '') || $$('th', t).some(h => txt(h) === 'Time frame'));
+    if (!goals) return;
+    $$('tbody tr', goals).forEach(r => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'lab-plain goal-done';
+      b.textContent = 'Goal completed';
+      const div = document.createElement('div');
+      div.append(b);
+      r.lastElementChild.append(div);
+    });
+    actFirst('Goal completed', async b => {
+      const r = b.closest('tr'), goal = txt(r.querySelector('th[scope=row]') || r.children[1]);
+      const v = await ask({ title: 'Goal completed: ' + goal, pick: ['Why', ['Target reached', 'Doctor stopped the goal', 'Patient stopped', 'Replaced by a new goal']], field: 'Note', ok: 'Save' });
+      if (!v) return;
+      b.disabled = true;
+      b.textContent = 'Completed today';
+      log(`Marked the goal "${goal}" of Ramon Delgado as completed: ${v[0].toLowerCase()}`, 'Health plan');
+      toast('The goal is completed. Reminders for it stop. It stays in the history.');
+    });
+  };
+
   try {
     if (/^(Main|HealthPlan|Patient(Edit|History|Peme|Questionnaire))$/.test(page) && S.view === 'Admin') $('main a[href="MyProfile.html"]').textContent = 'Admin staff';
     pages[page]?.();
+    extras[page]?.();
     if (page !== 'index') { restoreForm(); badge(); }
   } catch (err) {
     console.error('demo.js', page, err);
