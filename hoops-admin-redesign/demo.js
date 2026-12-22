@@ -12,7 +12,7 @@
     el.classList.toggle('demo-hidden', !on);
     if (on && el.style.display === 'none') el.style.display = '';
   };
-  const fresh = () => ({ who: null, peme: {}, done: {}, consults: {}, app: null, audit: [], forms: {}, companies: [], logos: [], staff: [], contacts: [] });
+  const fresh = () => ({ who: null, peme: {}, done: {}, consults: {}, app: null, audit: [], forms: {}, companies: [], logos: [], staff: [], contacts: [], lab: {}, cm: {}, view: 'Admin', clinics: null, off: [], contact: {} });
   let S;
   try { S = Object.assign(fresh(), JSON.parse(localStorage.getItem(KEY))); } catch { S = fresh(); }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { /* storage blocked: each page still works by itself */ } };
@@ -43,6 +43,38 @@
   };
   const initials = n => n.replace('Dr. ', '').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
 
+  /* ---------- result colours: approved criteria, mg/dL. [orange from, red from, CR from] ----------
+     CR is an extra flag. It never replaces the colour. The real limits will be kept in Setup. */
+  const LIMITS = {
+    'Fasting glucose': [100, 110, 126, 70], HbA1c: [5.7, 6.5, 6.5], 'Total cholesterol': [200, 240, 300], 'LDL cholesterol': [130, 160, 190],
+    Triglycerides: [150, 200, 500], Creatinine: [1.2, 1.4, 1.6], 'Uric acid': [7.1, 9, 11]
+  };
+  /* Each clinic has its own set. Lakeside has none, so its results are not graded. */
+  const CLINICS0 = [
+    { name: 'Harborview Clinic', names: ['harborview clinic', 'harborview medical clnic'], bookings: 812, accounts: 1, on: true },
+    { name: 'Southport Medical', names: ['southport medical'], bookings: 231, accounts: 0, on: true },
+    { name: 'Lakeside Diagnostics', names: ['lakeside diagnostics'], bookings: 0, accounts: 0, on: true }
+  ];
+  const clinicList = () => S.clinics || CLINICS0;
+  const LAB = {
+    'Harborview Clinic': { state: 'Approved by Dr. Nina Robles, used since 1 January 2027', limits: LIMITS },
+    'Southport Medical': { state: 'Approved by Dr. Nina Robles, used since 4 January 2027', limits: { ...LIMITS, 'Uric acid': [7.1, 9, 10.5] } },
+    'Lakeside Diagnostics': { state: 'Not set', limits: null }
+  };
+  const labSet = clinic => S.lab[clinic]?.live || LAB[clinic] || { state: 'Not set', limits: null };
+  function gradeOf(test, v) {
+    if (test === 'HDL cholesterol') return [v < 40 ? 'Orange' : 'Green', false];
+    if (test === 'Platelet count') return [v >= 150 && v <= 400 ? 'Green' : 'Not graded', v < 100 || v > 450];
+    const [orange, red, cr, low] = labSet('Harborview Clinic').limits[test];
+    if (low && v < low) return ['Red', true];
+    return [v >= red ? 'Red' : v >= orange ? 'Orange' : 'Green', v >= cr];
+  }
+  const levelHtml = ([level, cr]) => `<span class="lv lv-${level === 'Not graded' ? 'none' : level.toLowerCase()}"><span>${level}</span></span>` + (cr ? `<span class="cr" title="Clinical review: a doctor needs to check this result"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3 7 4-14 3 7h4"></path></svg><span>CR</span></span>` : '');
+  const LEVEL = {
+    'Arturo Villanueva': ['Red', true], 'Benito Salcedo': ['Orange', true], 'Wilma Ocampo': ['Red', true], 'Ramon Delgado': ['Red', false],
+    'Oscar Magno': ['Orange', false], 'Jerome Pascual': ['Orange', false]
+  };
+
   /* ---------- small tools ---------- */
   function toast(message, link) {
     $('.demo-toast')?.remove();
@@ -68,7 +100,7 @@
       if (f) toast(...f);
     } catch { /* no message */ }
   }
-  function ask({ title, text = [], ok = 'OK', cancel = 'Cancel', field }) {
+  function ask({ title, text = [], ok = 'OK', cancel = 'Cancel', field, pick }) {
     return new Promise(done => {
       const d = document.createElement('dialog');
       d.className = 'demo-dialog';
@@ -80,7 +112,15 @@
         p.textContent = line;
         d.append(p);
       }
-      let input;
+      let input, select;
+      if (pick) {
+        const l = document.createElement('label');
+        l.textContent = pick[0];
+        select = document.createElement('select');
+        select.append(...pick[1].map(o => new Option(o)));
+        l.append(select);
+        d.append(l);
+      }
       if (field) {
         const l = document.createElement('label');
         l.textContent = field;
@@ -101,7 +141,7 @@
       if (cancel) add(cancel, 'plain', () => end(null));
       add(ok, 'main', () => {
         if (!input) return end(true);
-        if (input.value.trim()) end(input.value.trim()); else input.focus();
+        if (input.value.trim()) end(select ? [select.value, input.value.trim()] : input.value.trim()); else input.focus();
       });
       d.append(row);
       d.addEventListener('cancel', () => { d.remove(); done(null); });
@@ -367,16 +407,12 @@
 
     if (page === 'PemeReview') {
       const rows = $$('[role=row]').filter(r => $('input', r));
-      const pills = {};
-      rows.forEach(r => { pills[txt(r.lastElementChild)] ??= r.lastElementChild.innerHTML; });
-      pills.Low ??= (pills.High || '').replace('High', 'Low');
-      rows.forEach(r => $('input', r).addEventListener('input', e => {
-        const v = e.target.value.trim();
-        const m = txt(r.children[3]).match(/[\d.]+/g).map(Number);
-        const low = m.length > 1 ? m[0] : -Infinity, high = m[m.length - 1];
-        const s = v === '' || isNaN(v) ? 'Missed by AI' : +v < low ? 'Low' : +v > high ? 'High' : 'Normal';
-        if (pills[s]) r.lastElementChild.innerHTML = pills[s];
-      }));
+      const missed = rows.map(r => r.lastElementChild.innerHTML).find(h => /Missed by AI/.test(h));
+      const color = r => {
+        const v = $('input', r).value.trim();
+        r.lastElementChild.innerHTML = v === '' || isNaN(v) ? missed : `<span class="levels">${levelHtml(gradeOf(txt(r.children[0]), +v))}</span>`;
+      };
+      rows.forEach(r => { color(r); $('input', r).addEventListener('input', () => color(r)); });
     }
     act(/^The values are correct/, () => {
       mark(4, 'PemeOutcome', 'Step 4 of 5: choose the outcome');
@@ -511,6 +547,8 @@
       setText($('h2', panel), n);
       $('h2', panel).nextElementSibling.textContent = `${p.as}, ${p.co}`;
       setText(phone, p.phone);
+      $('#lv').innerHTML = LEVEL[n] ? levelHtml(LEVEL[n]) : '';
+      show($('#lv'), LEVEL[n]);
       phone.nextElementSibling.textContent = 'Last contact: ' + t[0];
       setText($('h3', panel).nextElementSibling, t[1]);
       $$('fieldset label', panel).forEach((l, i) => { $('input', l).checked = false; setText($('span', l), t[i + 2]); });
@@ -546,13 +584,13 @@
     const rows = $$('tbody tr');
     let tab = 'All';
     const T = {
-      All: () => true, 'High risk': r => /High risk/.test(txt(r)), 'No contact in 90 days': r => /Never|Oct 2026/.test(txt(r.children[3])),
+      All: () => true, 'Clinical review': r => !!$('.cr', r), Red: r => /^Red/.test(txt(r.children[2])), 'No contact in 90 days': r => /Never|Oct 2026/.test(txt(r.children[3])),
       'No PEME result': r => /No data/.test(txt(r)), 'Questionnaire not finished': () => false, 'App not opened': () => false
     };
     const run = filters({ rows, tests: [r => T[tab](r), search('q'), choice('c', 1), choice('rk', 2)], empty: 'Nobody in the short sample list. The number on the button is for all 1,000 patients.' });
     act(/ \([\d,]+\)$/, b => { press(b); tab = tabKey(b); run(); });
-    const order = ['High', 'Moderate', 'Low', 'No data'];
-    const rank = r => order.findIndex(o => txt(r.children[2]).startsWith(o));
+    const order = ['Red', 'Orange', 'Green', 'No data'];
+    const rank = r => order.findIndex(o => txt(r.children[2]).startsWith(o)) - ($('.cr', r) ? 10 : 0);
     const seen = r => (/Never/.test(txt(r.children[3])) ? 0 : +(dateOf(txt(r.children[3])) || new Date(2027, 0, 15)));
     $('#s').addEventListener('input', e => {
       const by = [(a, b) => rank(a) - rank(b), (a, b) => seen(a) - seen(b), (a, b) => txt(a).localeCompare(txt(b))][e.target.selectedIndex];
@@ -833,6 +871,11 @@
   const APP_USE = { 'Opened the app': OPENED, 'Questionnaire done': [440, 262, 168], 'Viewed the PEME': [318, 181, 113], 'Opened the plan': [201, 114, 73] };
   const CALLS = [214, 128, 70], CALL_RESULT = { Reached: [172, 103, 56], 'No answer': [42, 25, 14], 'Needed a doctor': [24, 14, 8] };
   const REPORTS = {
+    'Patient flags': {
+      unit: 'people with a PEME result', base: TESTED, short: .218, title: t => t + ' is the most common result level',
+      bars: { Green: [271, 150, 90], Orange: [228, 127, 75], Red: [22, 13, 6] },
+      heads: ['With PEME result', 'Red', 'Orange', 'Green'], cols: (i, f) => [f(TESTED[i]), f([22, 13, 6][i]), f([228, 127, 75][i]), f([271, 150, 90][i])]
+    },
     'Health risks': {
       unit: 'people with a PEME result', base: TESTED, short: .218, title: t => t + ' is the most common health risk',
       bars: { 'High cholesterol': [156, 90, 50], 'High triglycerides': [128, 71, 42], Obesity: [100, 55, 33], 'High blood sugar': [54, 30, 18], 'High uric acid': [46, 26, 15] },
@@ -874,7 +917,7 @@
       const data = Object.entries(r.bars).map(([n, a]) => [n, sum(a)]).sort((a, b) => b[1] - a[1]);
       h.textContent = r.title(data[0][0]);
       unit.textContent = `${fmt(r.base ? sum(r.base) : data.reduce((t, d) => t + d[1], 0))} ${r.unit}`;
-      bars(host, data, i => (i ? '#215b81' : '#e38638'));
+      bars(host, data, i => ({ Green: '#2f8f5b', Orange: '#e38638', Red: '#c9281c' }[data[i][0]] || (i ? '#215b81' : '#e38638')));
       $('thead tr').replaceChildren(...['Company', 'Employees', ...r.heads].map((x, i) => { const c = heads[Math.min(i, 1)].cloneNode(true); c.textContent = x; return c; }));
       $('tbody').replaceChildren(...idx.map(i => {
         const t = rowModel.cloneNode(true);
@@ -882,7 +925,7 @@
         return t;
       }));
     };
-    act(/^(Health risks|PEME bookings|App use|Care Ops results)$/, (b, l) => { press(b); rep = l; draw(); });
+    act(/^(Health risks|PEME bookings|Patient flags|App use|Care Ops results)$/, (b, l) => { press(b); rep = l; draw(); });
     act('Download Excel', () => csv(table, 'hoops-' + rep.toLowerCase().replace(/ /g, '-')));
     $$('#c, #p').forEach(s => s.addEventListener('input', draw));
     draw();
@@ -903,8 +946,71 @@
       bars(host(peme), Object.entries(PEME_MONTH).map(([n, a]) => [n, sum(a, k)]), i => [blue, blue, orange, orange, '#7c8b96'][i]);
       bars(host(people), idx.map(i => [COS[i], PEOPLE[i]]), () => blue);
       $$('[aria-label="App not opened"] tbody tr').forEach(r => { show(r, idx.length > 1 || txt(r).includes(COS[idx[0]])); });
+      more(idx);
     };
-    card('Urgent patients waiting')[0].textContent = 4 - ['Arturo Villanueva', 'Benito Salcedo', 'Wilma Ocampo'].filter(n => S.done[n]).length;
+    /* health alerts: name, ID, company, alert, urgent, result date, last contact, before the tracking start */
+    const ALERTS = [
+      ['Arturo Villanueva', 'SF-10467', 'Bluewater Crewing', 'HbA1c: 10.2%', true, '18 Jan 2027', 'Never'],
+      ['Benito Salcedo', 'SF-10471', 'Northwind Shipping', 'ECG needs a doctor', true, '18 Jan 2027', 'Never'],
+      ['Wilma Ocampo', 'SF-10455', 'Northwind Shipping', 'Very high cholesterol', true, '14 Jan 2027', '15 Jan 2027, no answer'],
+      ['Felix Navarro', 'SF-10412', 'Meridian Marine', 'Fasting glucose: 13.4 mmol/L', true, '18 Jan 2027', 'Never'],
+      ['Ramon Delgado', 'SF-10482', 'Northwind Shipping', 'Fasting glucose: 112 mg/dL', false, '15 Jan 2027', '13 Jan 2027, phone call'],
+      ['Victor Abad', 'SF-10419', 'Meridian Marine', 'Total cholesterol: 252 mg/dL', false, '20 Nov 2026', 'Never', true]
+    ];
+    const reached = a => S.contact[a[0]] || (S.done[a[0]] && 'Today, in Care Ops');
+    const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
+    const months = (host, names, rows) => {
+      const max = Math.max(...rows.flatMap(r => r.slice(1)).map(v => v || 0)), colors = [blue, orange];
+      const key = el('div', undefined, 'mb-key');
+      key.append(...names.map((n, i) => { const s = el('span', n); s.style.setProperty('--k', colors[i]); return s; }));
+      host.replaceChildren(key, ...rows.map(([m, ...v]) => {
+        const r = el('div', undefined, 'mb-row');
+        r.append(el('span', m));
+        v.forEach((x, i) => { const b = el('i'); b.style.width = (x || 0) / max * 100 + '%'; b.style.background = colors[i]; if (x === null) b.style.visibility = 'hidden'; r.append(b, el('b', x === null ? '-' : fmt(x))); });
+        return r;
+      }));
+    };
+    function more(idx) {
+      const mine = a => idx.length > 1 || a[2] === COS[idx[0]], on = id => $('#' + id).checked;
+      const open = ALERTS.filter(a => mine(a) && !a[7] && !reached(a));
+      card('Urgent patients waiting')[0].textContent = open.filter(a => a[4]).length;
+      const list = ALERTS.filter(a => mine(a) && (on('a-old') || !a[7]) && (on('a-done') || !reached(a)) && (!on('a-urgent') || a[4]));
+      show($('#no-alerts'), !list.length);
+      $('#alerts').replaceChildren(...list.map(a => {
+        const r = el('tr'), name = el('th', a[0]), al = el('td'), act_ = el('td'), b = el('button', 'Record contact', 'lab-plain');
+        name.scope = 'row';
+        name.append(el('div', a[1] + ', ' + a[2], 'u-work'));
+        al.append(el('span', (a[4] ? 'Urgent. ' : '') + a[3], a[4] ? 'al urgent' : 'al'));
+        b.type = 'button';
+        b.dataset.name = a[0];
+        act_.append(b);
+        r.append(name, al, el('td', a[5]), el('td', reached(a) || a[6]), act_);
+        return r;
+      }));
+      $$('[aria-label="PEME pending longest"] tbody tr').forEach(r => show(r, idx.length > 1 || r.dataset.co === COS[idx[0]]));
+      const part = idx.reduce((t, i) => t + PEOPLE[i], 0) / 1240, p = n => Math.round(n * part), corp = p(124);
+      months($('#m-app'), ['Enrolled', 'App opened'], [['Oct 2026', 150, null], ['Nov 2026', 140, null], ['Dec 2026', 186, 121], ['Jan 2027', 92, 74]].map(([m, a, b]) => [m, p(a), b === null ? null : p(b)]));
+      months($('#m-peme'), ['Booked', 'Completed'], [['Dec 2026', p(268), p(190)], ['Jan 2027', idx.reduce((t, i) => t + Object.values(PEME_MONTH).reduce((s, x) => s + x[i], 0), 0), idx.reduce((t, i) => t + PEME_MONTH.Completed[i], 0)]]);
+      for (const [id, data] of [['by-dept', [['Crewing', 48], ['Operations', 44], ['Finance', 32]]], ['by-loc', [['Manila', 82], ['Iloilo', 26], ['Cebu', 16]]]]) {
+        let h = $('#' + id + ' .mb');
+        if (!h) { h = host(people).cloneNode(true); h.classList.add('mb'); $('#' + id).append(h); }
+        bars(h, data.map(([n, v]) => [n, p(v)]), () => blue);
+      }
+      $('#by-type').textContent = `Seafarer: ${fmt(idx.reduce((t, i) => t + PEOPLE[i], 0) - corp)}. Corporate: ${fmt(corp)}.`;
+    }
+    $$('.home-checks input').forEach(i => i.addEventListener('input', () => more(chosenCos())));
+    act('Record contact', async b => {
+      const n = b.dataset.name;
+      const v = await ask({ title: 'Record contact: ' + n, text: 'It is saved in the history of the user. The alert closes until a newer result arrives.', pick: ['How', ['Phone call', 'SMS', 'WhatsApp', 'Email', 'In person', 'Other']], field: 'What was discussed or advised', ok: 'Save' });
+      if (!v) return;
+      S.contact[n] = `Today, ${v[0].toLowerCase()}: ${v[1]}`;
+      log(`Recorded a contact with ${n}, ${v[0].toLowerCase()}`, 'Home', 'Admin staff');
+      more(chosenCos());
+      toast('The contact is saved. The alert is closed.');
+    });
+    act('Refresh', () => { $('#home-at').textContent = 'Updated just now'; draw(); });
+    const goTo = id => { const s = $('#' + id); s.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+    $$('.go-card').forEach(c => c.addEventListener('click', e => { e.preventDefault(); goTo(c.dataset.to); }));
     $$('#c, #p').forEach(s => s.addEventListener('input', draw));
     draw();
     act('Send again', b => {
@@ -919,21 +1025,21 @@
 
   /* ---------- Corporate ---------- */
   const CO = {
-    'Northwind Shipping': { code: 'NWS', people: '620', cm: 'Andrea Salonga', logo: true },
-    'Bluewater Crewing': { code: 'BWC', people: '380', cm: 'Andrea Salonga', logo: true },
-    'Meridian Marine': { code: 'MRM', people: '240', cm: 'Miguel Torres' }
+    'Northwind Shipping': { code: 'NWS', people: '620', dep: '84', cm: 'Andrea Salonga', logo: true },
+    'Bluewater Crewing': { code: 'BWC', people: '380', dep: '41', cm: 'Andrea Salonga', logo: true },
+    'Meridian Marine': { code: 'MRM', people: '240', dep: '22', cm: 'Miguel Torres' }
   };
-  S.companies.forEach(c => { CO[c.name] = { ...c, people: '0', cm: 'Andrea Salonga', added: true }; });
+  S.companies.forEach(c => { CO[c.name] = { ...c, people: '0', dep: '0', cm: 'Andrea Salonga', added: true }; });
   const openCo = e => { const name = txt(leaves(e.closest('tr').children[0])[0]); S.co = name; go('Company'); };
   pages.Corporate = () => {
-    const body = $('tbody'), meridian = $$('tr', body)[2], done = $('tr', body).children[3].innerHTML;
+    const body = $('tbody'), meridian = $$('tr', body)[2], done = $('tr', body).children[4].innerHTML;
     S.companies.forEach(c => {
       const r = meridian.cloneNode(true);
-      replaceText({ 'Meridian Marine': c.name, MRM: c.code, 240: '0', 'Miguel Torres': 'Andrea Salonga' }, r);
+      replaceText({ 'Meridian Marine': c.name, MRM: c.code, 240: '0', 22: '0', 'Miguel Torres': 'Andrea Salonga' }, r);
       body.append(r);
     });
     const rows = $$('tr', body), foot = footer();
-    rows.forEach(r => { if (S.logos.includes(txt(leaves(r.children[0])[0]))) r.children[3].innerHTML = done; });
+    rows.forEach(r => { if (S.logos.includes(txt(leaves(r.children[0])[0]))) r.children[4].innerHTML = done; });
     act('Open', openCo);
     $$('a', body).forEach(a => a.addEventListener('click', e => { e.preventDefault(); openCo(a); }));
     filters({ rows, tests: [search('q')], count: n => setText(foot, `Showing ${n} of ${rows.length} companies`) });
@@ -958,7 +1064,7 @@
   pages.Company = () => {
     const n = CO[S.co] ? S.co : 'Northwind Shipping', c = CO[n], logo = c.logo || S.logos.includes(n);
     S.co = n;
-    replaceText({ 'Northwind Shipping': n, NWS: c.code, 620: c.people, 'northwind-logo.png': logo ? n.split(' ')[0].toLowerCase() + '-logo.png' : 'No logo yet' });
+    replaceText({ 'Northwind Shipping': n, NWS: c.code, 620: c.people, '84 dep': c.dep + ' dep', 'northwind-logo.png': logo ? n.split(' ')[0].toLowerCase() + '-logo.png' : 'No logo yet' });
     if (n !== 'Northwind Shipping') {
       const v = { b: n, l: c.legal || n + ' Inc.', cd: c.code, ad: c.added ? '' : 'Manila', cm: c.cm };
       if (c.added) v.w = '';
@@ -986,18 +1092,95 @@
     });
     const rows = $$('tr', body), foot = footer(), day = r => dateOf(txt(r.children[0]));
     const from = r => { const d = dateOf($('#f').value); return !d || day(r) >= d; }, to = r => { const d = dateOf($('#t').value); return !d || day(r) <= d; };
-    filters({ rows, tests: [search('q'), choice('p', 3), from, to], count: n => setText(foot, `Showing ${n} of ${rows.length}`) });
+    const kinds = [['Failed login', /^Failed login/], ['Login', /^Logged in/], ['Disable', /^(Disabled|Revoked)/], ['Enable', /^Enabled/], ['Delete', /^(Deleted|Removed)/], ['Create', /^(Added|Created|Generated|Recorded)/]];
+    const kind = r => { const x = txt(r.children[2]); return (kinds.find(k => k[1].test(x)) || ['Update'])[0]; };
+    const action = r => $('#ac').selectedIndex === 0 || kind(r) === $('#ac').value;
+    filters({ rows, tests: [search('q'), choice('p', 3), from, to, action], count: n => setText(foot, `Showing ${n} of ${rows.length}`) });
   };
 
   /* ---------- Users and staff ---------- */
+  /* Care manager tagging: who follows each user. Changes are kept in S.cm. */
+  const cmOf = (n, first) => S.cm[n] || first;
+  const showType = type => {
+    $$('.only-sea').forEach(e => show(e, type === 'Seafarer'));
+    $$('.only-corp').forEach(e => show(e, type === 'Corporate'));
+  };
   pages.Users = () => {
-    const noMobile = r => /No mobile yet/.test(txt(r));
-    const missing = r => { const m = $('#m'); return m.selectedIndex === 0 || (m.value === 'No mobile' && noMobile(r)); };
-    filters({ rows: $$('main ul li'), tests: [search('q'), choice('c'), () => $('#g').value !== 'Office', missing] });
-    act('View details', b => {
-      flash(`The demo has one full profile, Ramon Delgado. In the real system, ${txt(leaves(b.closest('li'))[0])} opens.`);
+    const ul = $('main ul'), rows = $$('li', ul), first = Object.fromEntries(rows.map(r => [r.dataset.name, txt($('.u-cm strong', r))]));
+    const who = r => cmOf(r.dataset.name, first[r.dataset.name]), box = r => $('.u-pick', r), admin = () => S.view === 'Admin';
+    /* a hidden filter does nothing */
+    const pick = (id, value) => r => { const s = $('#' + id); return s.selectedIndex === 0 || !!s.closest('.demo-hidden') || value(r) === s.value; };
+    const sub = $('h1').nextElementSibling, foot = footer(), upload = $('main a[href="UploadStart.html"]'), me = $('main a[href="MyProfile.html"]');
+    const missing = r => { const m = $('#m'); return m.selectedIndex === 0 || (m.selectedIndex === 1 && /No mobile yet/.test(txt(r))); };
+    const mine = r => admin() || who(r) === 'Andrea Salonga';
+    const seen = () => rows.filter(r => !r.classList.contains('demo-hidden'));
+    const count = () => {
+      const n = rows.filter(r => box(r).checked).length;
+      $('#picked').textContent = `${n} selected`;
+      $('#bulk-ok').disabled = !n || !$('#bulk-cm').value;
+      $('#bulk-no').disabled = !n;
+      $('#pick-all').checked = seen().length > 0 && seen().every(r => box(r).checked);
+    };
+    const a = r => r.dataset.a, b = r => r.dataset.b;
+    const statusBox = $$('main select').find(s => s.options[0].text === 'Active only'), notDeleted = () => statusBox.selectedIndex !== 1;
+    const TOTAL = { Unassigned: 0, 'Andrea Salonga': 1000, 'Miguel Torres': 240 };
+    /* the number of users beside each care manager, as in the real filter */
+    const counts = () => [...$('#cm').options].slice(1).forEach(o => {
+      const moved = rows.reduce((t, r) => t + (who(r) === o.value) - (first[r.dataset.name] === o.value), 0);
+      o.textContent = `${o.value} (${fmt(TOTAL[o.value] + moved)})`;
+    });
+    [...$('#cm').options].forEach(o => { o.value = o.text; });
+    $('#so').addEventListener('input', () => {
+      const s = $('#so').selectedIndex ? [...rows].sort((x, y) => x.dataset.name.localeCompare(y.dataset.name)) : rows;
+      ul.append(...s);
+    });
+    act('Clear filters', () => {
+      $$('main input[type=text], main input:not([type])').forEach(i => { i.value = ''; });
+      $$('main label select').forEach(s => { s.selectedIndex = 0; });
+      ul.append(...rows);
+      draw();
+    });
+    const run = filters({
+      rows,
+      tests: [search('q'), choice('c'), pick('g', r => r.dataset.type), pick('fl', a), pick('rk', b), pick('dp', a), pick('su', b), pick('lo', () => 'Manila'), pick('jt', () => 'HR Assistant'), pick('cm', who), missing, notDeleted, mine],
+      count: n => {
+        foot.textContent = `Showing ${n} sample users of ${admin() ? '1,240' : '1,000'}. The real page shows 50.`;
+        /* someone hidden by a filter is never assigned by accident */
+        rows.forEach(r => { if (r.classList.contains('demo-hidden')) box(r).checked = false; });
+        count();
+      }
+    });
+    const draw = () => {
+      rows.forEach(r => { $('.u-cm strong', r).textContent = who(r); $('.u-cm', r).classList.toggle('none', who(r) === 'Unassigned'); });
+      $$('.only-admin').forEach(e => show(e, admin()));
+      $$('.only-cm').forEach(e => show(e, !admin()));
+      show(upload, admin());
+      sub.textContent = admin() ? '1,240 people from 3 companies' : '1,000 people assigned to you';
+      me.textContent = admin() ? 'Admin staff' : 'Andrea Salonga, care manager';
+      $$('.view-as button').forEach(x => x.setAttribute('aria-pressed', txt(x) === S.view));
+      counts();
+      showType($('#g').value);
+      run();
+    };
+    $('#g').addEventListener('input', () => { showType($('#g').value); run(); });
+    $('#pick-all').addEventListener('input', e => { seen().forEach(r => { box(r).checked = e.target.checked; }); count(); });
+    ul.addEventListener('input', count);
+    $('#bulk-cm').addEventListener('input', count);
+    const assign = to => {
+      const picked = rows.filter(r => box(r).checked), n = picked.length + (picked.length === 1 ? ' user' : ' users');
+      picked.forEach(r => { S.cm[r.dataset.name] = to; box(r).checked = false; });
+      log(to === 'Unassigned' ? `Unassigned ${n}` : `Assigned ${n} to ${to}`, 'Users', 'Admin staff');
+      draw();
+      toast(to === 'Unassigned' ? `${n} unassigned.` : `${n} assigned to ${to}.`);
+    };
+    act('Assign', () => { assign($('#bulk-cm').value); $('#bulk-cm').value = ''; count(); });
+    act('Unassign', () => assign('Unassigned'));
+    act(/^(Admin|Care manager)$/, (x, l) => { S.view = l; save(); draw(); });
+    act('View details', x => {
+      flash(`The demo has one full profile, Ramon Delgado. In the real system, ${x.closest('li').dataset.name} opens.`);
       go('Main');
     });
+    draw();
   };
   pages.Staff = () => {
     const body = $('tbody'), model = $('tr', body).cloneNode(true);
@@ -1013,9 +1196,91 @@
       go('StaffEdit');
     });
     $('main a[href="StaffEdit.html"]').addEventListener('click', () => { S.staffName = ''; save(); });
-    filters({ rows: $$('tr', body), tests: [search('q'), choice('r', 1), () => $('#s').value === 'Active'] });
+    const nameOf = r => txt(leaves(r.children[0])[0]), off = r => S.off.includes(nameOf(r));
+    const state = r => $('#s').value === 'All' || ($('#s').value === 'Disabled') === off(r);
+    const paint = r => {
+      const t = r.children[4], b = $$('button', r).pop();
+      r.dataset.on ||= t.innerHTML;
+      if (off(r)) t.textContent = 'Disabled'; else t.innerHTML = r.dataset.on;
+      setText(b, off(r) ? 'Enable' : 'Disable');
+    };
+    $$('tr', body).forEach(paint);
+    act(/^(Disable|Enable)$/, async (b, l) => {
+      const r = b.closest('tr'), n = nameOf(r);
+      if (l === 'Disable' && !await ask({ title: `Disable ${n}?`, text: 'This person is logged out and cannot log in. The history stays.', ok: 'Disable' })) return;
+      S.off = l === 'Disable' ? [...S.off, n] : S.off.filter(x => x !== n);
+      log(`${l}d the account of ${n}`, 'Staff', 'Admin staff');
+      paint(r);
+      run();
+      toast(`The account of ${n} is ${l === 'Disable' ? 'disabled' : 'active again'}.`);
+    });
+    const run = filters({ rows: $$('tr', body), tests: [search('q'), choice('r', 1), state] });
   };
   pages.StaffEdit = () => {
+    const HELP = {
+      'Partner clinic': ['Sees only the PEME bookings of its own clinic, and can download the PEME report.', 'Add clinics in Setup, Partner clinics.'],
+      Admin: ['Opens every part of the admin, also Staff, Setup and the Audit log.', 'Assigns users to care managers.']
+    };
+    const help = $('#role-help'), helpCm = [...help.childNodes];
+    const byRole = () => {
+      const r = $('#sr').value;
+      show($('#sc-box'), r === 'Partner clinic');
+      if (r === 'Care manager') return help.replaceChildren(...helpCm);
+      const h = document.createElement('h2');
+      h.textContent = r;
+      h.style.cssText = 'margin: 0; font-size: 20px;';
+      help.replaceChildren(h, ...(HELP[r] || ['The table shows what this role can open.']).map(x => {
+        const p = document.createElement('p');
+        p.style.margin = 0;
+        p.textContent = x;
+        return p;
+      }));
+    };
+    /* what each role can open at the start: [can see, can change, analytics] */
+    const ALL = ['Care Ops', 'Home', 'PEME bookings', 'Users', 'Corporate', 'Questionnaire', 'Health Score', 'Setup lists'];
+    const ROLE = {
+      Admin: [ALL, ALL, 1],
+      'Care manager': [['Care Ops', 'Home', 'PEME bookings', 'Users', 'Questionnaire', 'Health Score'], ['Care Ops', 'Home', 'Questionnaire', 'Health Score'], 0],
+      'CC owner': [['Care Ops', 'Home', 'PEME bookings', 'Users', 'Setup lists'], ['Care Ops', 'Home', 'PEME bookings', 'Users', 'Setup lists'], 1],
+      Doctor: [['Users'], [], 0],
+      'Partner clinic': [['PEME bookings'], ['PEME bookings'], 2],
+      'CC support': [['Users'], ['Users'], 0],
+      'CRM support': [['Corporate', 'Users'], ['Corporate'], 0],
+      Marketing: [['Users'], ['Users'], 0]
+    };
+    const see = m => $(`[aria-label="${m}: can see"]`), change = m => $(`[aria-label="${m}: can change"]`);
+    const reports = $$('main select').find(s => [...s.options].some(o => o.text === 'All reports'));
+    const isDefault = () => {
+      const [v, e, a] = ROLE[$('#sr').value];
+      return reports.selectedIndex === a && ALL.every(m => see(m).checked === v.includes(m) && change(m).checked === e.includes(m));
+    };
+    const tag = () => {
+      const d = isDefault();
+      $('#acc-tag').textContent = d ? 'Role default' : 'Custom access';
+      $('#acc-tag').classList.toggle('custom', !d);
+      show($('#acc-reset'), !d);
+    };
+    const fill = () => {
+      const [v, e, a] = ROLE[$('#sr').value];
+      ALL.forEach(m => { see(m).checked = v.includes(m); change(m).checked = e.includes(m); });
+      reports.selectedIndex = a;
+      lock();
+    };
+    /* Admin opens everything; a partner clinic can only get PEME bookings and the PEME report */
+    const lock = () => {
+      const r = $('#sr').value;
+      ALL.forEach(m => { see(m).disabled = change(m).disabled = r === 'Admin' || (r === 'Partner clinic' && m !== 'PEME bookings'); });
+      reports.disabled = r === 'Admin';
+      tag();
+    };
+    ALL.forEach(m => {
+      change(m).addEventListener('input', () => { if (change(m).checked) see(m).checked = true; tag(); });
+      see(m).addEventListener('input', () => { if (!see(m).checked) change(m).checked = false; tag(); });
+    });
+    reports.addEventListener('input', tag);
+    act('Reset to role default', fill);
+    $('#sr').addEventListener('input', () => { byRole(); fill(); });
+    setTimeout(() => { byRole(); if (S.forms[formKey()]) lock(); else fill(); });
     const name = $('#sn'), mail = $('#se'), role = $('#sr');
     if (S.staffName) {
       replaceText({ 'Add staff': S.staffName, 'Create account': 'Save changes' });
@@ -1023,9 +1288,10 @@
       mail.value = S.staffMail;
       if ([...role.options].some(o => o.value === S.staffRole)) role.value = S.staffRole;
     }
-    act('Create account', () => {
+    act('Create account', async () => {
       if (!name.value.trim()) { name.focus(); return toast('Write the full name first.'); }
       if (!/.+@.+\..+/.test(mail.value)) { mail.focus(); return toast('Write a full email address.'); }
+      if (role.value === 'Partner clinic' && !$('#sc').value && !await ask({ title: 'Save without a clinic?', text: 'This account will see no bookings.', ok: 'Save anyway' })) return;
       S.staff.push({ name: name.value.trim(), email: mail.value.trim(), role: role.value });
       log(`Added ${name.value.trim()} as ${role.value}`, 'Staff', 'Admin staff');
       flash(`${name.value.trim()} was added (demo only).`);
@@ -1048,7 +1314,39 @@
     });
   };
   pages.PatientPeme = () => act('Open booking', () => { flash('Sample result page. The demo shows the results of Noel Catindig here.'); go('PemeResults'); });
-  pages.Main = () => act('Edit profile', () => go('PatientEdit'));
+  pages.Main = () => {
+    const s = $('#cm'), b = $('#cm-save'), admin = S.view === 'Admin', now = () => cmOf(ME, 'Andrea Salonga');
+    const draw = () => { $('#cm-now strong').textContent = now(); s.value = now(); b.disabled = true; };
+    show($('.cm-edit'), admin);
+    show($('#cm-now'), !admin);
+    $('main a[href="MyProfile.html"]').textContent = admin ? 'Admin staff' : 'Andrea Salonga, care manager';
+    s.addEventListener('input', () => { b.disabled = s.value === now(); });
+    act('Save care manager', () => {
+      S.cm[ME] = s.value;
+      log(`Changed the care manager of ${ME} to ${s.value}`, 'Users', 'Admin staff');
+      draw();
+      toast(s.value === 'Unassigned' ? 'This user has no care manager now.' : `${s.value} now follows this user.`);
+    });
+    act('Edit profile', () => go('PatientEdit'));
+    setTimeout(draw);
+  };
+  pages.PatientEdit = () => {
+    const cm = $('#cm'), before = cmOf(ME, 'Andrea Salonga');
+    cm.disabled = S.view !== 'Admin';
+    $('#ut').addEventListener('input', () => showType($('#ut').value));
+    /* after the saved form is filled in again */
+    setTimeout(() => { cm.value = before; showType($('#ut').value); });
+    act('Save changes', () => {
+      if (cm.value !== before) {
+        S.cm[ME] = cm.value;
+        log(`Changed the care manager of ${ME} to ${cm.value}`, 'Users', 'Admin staff');
+      }
+      rememberForm();
+      log(`Changed the details of ${ME}`, 'Users', S.view === 'Admin' ? 'Admin staff' : 'Andrea Salonga');
+      flash('The details are saved (demo only).');
+      go('Main');
+    });
+  };
   pages.HealthPlan = pages.HealthPlanEdit = pages.HealthPlanSend = () => {
     act('Finish review', b => {
       enable(button('Send after review'));
@@ -1079,18 +1377,58 @@
 
   /* ---------- Upload and Setup ---------- */
   pages.UploadStart = () => {
+    const seafarer = () => $('#ug').value === 'Seafarer';
+    const note = () => {
+      $('#ug-note').textContent = seafarer()
+        ? 'Seafarer file: Fleet and Rank are required. Department, Sub-unit, Job title and Work location stay empty.'
+        : 'Corporate file: Department, Job title and Work location, with an optional Sub-unit. Fleet and Rank stay empty.';
+    };
+    $('#ug').addEventListener('input', note);
+    setTimeout(note);
     act(/^Choose the masterlist/, b => { leaves(b)[0].textContent = 'northwind-january.xlsx, 48 rows'; toast('Sample file added. No real file is needed.'); });
-    act('Download the empty template', () => download('hoops-employee-template', '"Employee ID","First name","Last name","Date of birth","Sex","Mobile","Work email","Department","Location","Job title"'));
+    act('Download the empty template', () => download(seafarer() ? 'hoops-seafarer-template' : 'hoops-corporate-template', '"Employee ID","First name","Last name","Date of birth","Sex","Mobile","Work email",' + (seafarer() ? '"Fleet","Rank"' : '"Department","Sub-unit","Job title","Work location"')));
   };
-  pages.Setup = () => act('Add', async b => {
-    const sec = b.closest('section'), n = await ask({ title: 'Add to ' + txt($('h2', sec)).toLowerCase(), field: 'Name', ok: 'Add' });
-    if (!n) return;
-    const li = $('li', sec).cloneNode(true), l = leaves(li);
-    l[0].textContent = n;
-    l[1].textContent = '0 people';
-    $('ul', sec).append(li);
-    toast(n + ' was added.');
-  });
+  pages.Setup = () => {
+    const names = li => leaves(li)[0], title = b => txt($('h2', b.closest('section'))).toLowerCase();
+    const tools = li => {
+      const d = document.createElement('div');
+      d.className = 'li-acts';
+      d.append(...['Rename', 'Disable'].map(l => { const b = document.createElement('button'); b.type = 'button'; b.className = 'linkish'; b.textContent = l; return b; }));
+      li.append(d);
+    };
+    $$('.set-group li').forEach(tools);
+    const has = (b, n) => $$('li', b.closest('section')).some(li => txt(names(li)).toLowerCase() === n.toLowerCase());
+    act('Add', async b => {
+      const n = await ask({ title: 'Add to ' + title(b), field: 'Name', ok: 'Add' });
+      if (!n) return;
+      if (has(b, n)) return toast('This name is already in the list.');
+      const li = $('li', b.closest('section')).cloneNode(true), l = leaves(li);
+      l[0].textContent = n;
+      l[1].textContent = '0 people';
+      $('.li-acts', li).remove();
+      li.classList.remove('li-off');
+      tools(li);
+      $('ul', b.closest('section')).append(li);
+      log(`Added ${n} to ${title(b)}`, 'Setup', 'Admin staff');
+      toast(n + ' was added.');
+    });
+    act('Rename', async b => {
+      const e = names(b.closest('li')), old = txt(e), n = await ask({ title: `Rename ${old}`, text: 'The users who have the old name get the new name too.', field: 'New name', ok: 'Rename' });
+      if (!n) return;
+      if (has(b, n)) return toast('This name is already in the list.');
+      e.textContent = n;
+      log(`Renamed ${old} to ${n}`, 'Setup', 'Admin staff');
+      toast(`${old} is now ${n}.`);
+    });
+    act(/^(Disable|Enable)$/, async (b, l) => {
+      const li = b.closest('li'), n = txt(names(li));
+      if (l === 'Disable' && !await ask({ title: `Disable ${n}?`, text: 'It can no longer be chosen. The users who have it keep it.', ok: 'Disable' })) return;
+      li.classList.toggle('li-off', l === 'Disable');
+      b.textContent = l === 'Disable' ? 'Enable' : 'Disable';
+      log(`${l}d ${n} in ${title(b)}`, 'Setup', 'Admin staff');
+      toast(`${n} is ${l === 'Disable' ? 'disabled' : 'active again'}.`);
+    });
+  };
   pages.SetupKeys = () => {
     act('Generate new key', async () => {
       await ask({ title: 'New partner key', text: ['SAMPLE-KEY-NOT-REAL-3B8D', 'It is shown one time only.'], ok: 'I saved it', cancel: null });
@@ -1115,23 +1453,180 @@
     act('Move up', b => { const li = b.closest('li'); li.previousElementSibling?.before(li); });
     act(/^(Disable|Enable)$/, (b, l) => { const i = $('input', b.closest('li')); i.disabled = l === 'Disable'; i.style.opacity = i.disabled ? .5 : 1; setText(b, i.disabled ? 'Enable' : 'Disable'); });
   };
+  /* Partner clinics: the names NovoCX uses, and what is not linked yet */
+  pages.SetupClinics = () => {
+    const list = clinicList().map(c => ({ ...c, names: [...c.names] }));
+    const left = [['HARBORVIEW MEDICAL AND WELLNES', 14], ['Southport Med. Center', 3]];
+    const linked = n => list.some(c => c.names.includes(n.toLowerCase()));
+    const el = (tag, text, cls) => {
+      const e = document.createElement(tag);
+      if (text !== undefined) e.textContent = text;
+      if (cls) e.className = cls;
+      return e;
+    };
+    const btn = (text, i) => { const b = el('button', text, 'lab-plain'); b.type = 'button'; b.dataset.i = i; return b; };
+    const row = (...cells) => {
+      const r = el('tr');
+      cells.forEach((c, i) => { const d = el(i ? 'td' : 'th'); if (!i) d.scope = 'row'; d.append(c); r.append(d); });
+      return r;
+    };
+    function draw() {
+      $('#clinics').replaceChildren(...list.map((c, i) => {
+        const names = el('div', undefined, 'lab-names'), acts = el('div', undefined, 'lab-acts');
+        names.append(...c.names.map(n => el('span', n)));
+        acts.append(btn('Add a name', i), btn(c.on ? 'Disable' : 'Enable', i));
+        return row(c.name, names, fmt(c.bookings), String(c.accounts), labSet(c.name).limits ? 'Approved' : 'Not set', c.on ? 'Active' : 'Disabled', acts);
+      }));
+      const open = left.filter(([n]) => !linked(n));
+      $('#unlinked').replaceChildren(...open.map(([n, k]) => {
+        const box = el('div', undefined, 'lab-acts'), s = el('select'), b = btn('Link', n);
+        s.setAttribute('aria-label', 'Clinic for ' + n);
+        s.append(new Option('Choose a clinic', ''), ...list.map((c, i) => new Option(c.name, i)));
+        b.disabled = true;
+        s.addEventListener('input', () => { b.disabled = !s.value; });
+        box.append(s, b);
+        return row(n, String(k), box);
+      }));
+      if (!open.length) $('#unlinked').append(row('Every clinic name is linked.', '', ''));
+    }
+    const keep = (what, message) => { S.clinics = list; log(what, 'Setup', 'Admin staff'); draw(); toast(message); };
+    act('Add clinic', async () => {
+      const n = await ask({ title: 'Add a partner clinic', field: 'Clinic name', ok: 'Add clinic' });
+      if (!n) return;
+      if (linked(n) || list.some(c => c.name.toLowerCase() === n.toLowerCase())) return toast('This clinic is already in the list.');
+      list.push({ name: n, names: [n.toLowerCase()], bookings: 0, accounts: 0, on: true });
+      keep(`Added the partner clinic ${n}`, `${n} was added. Next, set its lab criteria.`);
+    });
+    act('Add a name', async b => {
+      const c = list[b.dataset.i];
+      const n = (await ask({ title: `Add a name to ${c.name}`, text: 'Capital letters do not matter.', field: 'Name that NovoCX uses', ok: 'Add' }))?.toLowerCase();
+      if (!n) return;
+      if (linked(n)) return toast('This name is already linked to a clinic.');
+      c.names.push(n);
+      c.bookings += left.find(x => x[0].toLowerCase() === n)?.[1] || 0;
+      keep(`Added a clinic name to ${c.name}`, 'The name is linked.');
+    });
+    act('Link', b => {
+      const [name, k] = left.find(x => x[0] === b.dataset.i), c = list[b.previousElementSibling.value];
+      c.names.push(name.toLowerCase());
+      c.bookings += k;
+      keep(`Added a clinic name to ${c.name}`, `${k} bookings now belong to ${c.name}.`);
+    });
+    act(/^(Disable|Enable)$/, async (b, l) => {
+      const c = list[b.dataset.i];
+      if (l === 'Disable' && !await ask({ title: `Disable ${c.name}?`, text: 'Its accounts will see no PEME bookings until you enable it again.', ok: 'Disable' })) return;
+      c.on = l === 'Enable';
+      keep(`${l}d the partner clinic ${c.name}`, `${c.name} is ${c.on ? 'active' : 'disabled'}.`);
+    });
+    draw();
+  };
+  /* Lab criteria: one set of limits for each clinic */
+  pages.SetupLabCriteria = () => {
+    const UNIT = { HbA1c: '%' }, NAMES = ['Orange', 'Red', 'CR'];
+    let clinic = 'Harborview Clinic';
+    const fields = () => $$('#lab-rows tr').map(r => ({ test: r.dataset.test, inputs: $$('input', r) }));
+    const saved = () => S.lab[clinic]?.draft || labSet(clinic).limits;
+    /* Levels must go up. CR may start together with Red, but not before it. */
+    function check() {
+      let first = '';
+      for (const { test, inputs } of fields()) {
+        const [o, r, c, low] = inputs.map(i => (i.value.trim() === '' ? NaN : +i.value));
+        const lowText = inputs[3].value.trim();
+        const bad = [!(o > 0), !(r > o), !(c >= r), lowText !== '' && !(low > 0 && low < o)];
+        inputs.forEach((i, n) => i.setAttribute('aria-invalid', bad[n]));
+        const n = bad.indexOf(true);
+        if (n >= 0) first ||= n === 3 ? `${test}: the lower CR limit must be below Orange.` : n ? `${test}: ${NAMES[n]} must ${n === 2 ? 'not start before Red' : 'start above Orange'}.` : `${test}: write where Orange starts.`;
+      }
+      $('#lab-err').textContent = first;
+      return !first;
+    }
+    const read = () => Object.fromEntries(fields().map(({ test, inputs }) => [test, inputs.filter(i => i.value.trim() !== '').map(i => +i.value)]));
+    function draw() {
+      $('.lab-clinics').replaceChildren(...clinicList().map(({ name: n }) => {
+        const b = document.createElement('button'), s = document.createElement('small');
+        b.type = 'button';
+        b.setAttribute('aria-pressed', n === clinic);
+        s.textContent = S.lab[n]?.draft ? 'Draft, not used yet' : labSet(n).limits ? 'Approved, in use' : 'Not set';
+        b.append(n, s);
+        b.dataset.clinic = n;
+        return b;
+      }));
+      const limits = saved();
+      $('#lab-name').textContent = clinic;
+      $('#lab-info').textContent = S.lab[clinic]?.draft ? 'Draft. The system does not use these limits until a doctor approves them.' : limits ? labSet(clinic).state : '';
+      show($('#lab-none'), !limits);
+      show($('#lab-body'), !!limits);
+      show($('.lab-btns'), !!limits);
+      $('#lab-err').textContent = '';
+      $('#lab-rows').replaceChildren(...Object.entries(limits || {}).map(([test, v]) => {
+        const r = document.createElement('tr');
+        r.dataset.test = test;
+        const cell = n => `<td><input type="text" inputmode="decimal" value="${v[n] ?? ''}" aria-label="${test}, ${n === 3 ? 'CR below' : NAMES[n] + ' starts at'}"></td>`;
+        r.innerHTML = `<th scope="row">${test}</th><td>${UNIT[test] || 'mg/dL'}</td><td class="lab-green"></td>${[0, 1, 2, 3].map(cell).join('')}`;
+        const green = () => { const i = $$('input', r); r.children[2].textContent = i[3].value.trim() ? `${i[3].value.trim()} to below ${i[0].value.trim()}` : `Below ${i[0].value.trim()}`; };
+        green();
+        r.addEventListener('input', () => { green(); check(); });
+        return r;
+      }));
+    }
+    act(/(Approved, in use|Not set|Draft, not used yet)$/, b => { clinic = b.dataset.clinic; draw(); });
+    act(/^Copy from /, () => {
+      S.lab[clinic] = { ...S.lab[clinic], draft: { ...labSet('Harborview Clinic').limits } };
+      save();
+      draw();
+      toast('Copied as a draft. Change only what is different for this clinic.');
+    });
+    act('Save draft', () => {
+      if (!check()) return;
+      S.lab[clinic] = { ...S.lab[clinic], draft: read() };
+      log(`Saved a draft of the lab criteria of ${clinic}`, 'Setup', 'Admin staff');
+      draw();
+      toast('The draft is saved.');
+    });
+    act('Approve and use', async () => {
+      if (!check()) return;
+      const doctor = await ask({ title: `Use these limits for ${clinic}?`, text: 'All results of this clinic will use them, also the old ones. The saved values do not change.', field: 'Doctor who approved the limits', ok: 'Approve and use' });
+      if (!doctor) return;
+      S.lab[clinic] = { live: { state: `Approved by ${doctor}, used since 18 January 2027`, limits: read() } };
+      log(`Approved new lab criteria for ${clinic}, by ${doctor}`, 'Setup', 'Admin staff');
+      draw();
+      toast(`${clinic} now uses these limits.`);
+    });
+    draw();
+  };
   pages.SetupQuestionnaire = () => {
     act('Add a question', () => go('QuestionEdit'));
     act('Next', () => toast('This is only the preview of one question.'));
+    act('Discard changes', async () => { if (await ask({ title: 'Discard all changes?', text: 'The draft goes back to the published questionnaire.', ok: 'Discard' })) toast('The draft is the same as the published one now.'); });
+    act('Add a declaration', async () => {
+      const n = await ask({ title: 'Add a declaration', field: 'Text the user must tick', ok: 'Add' });
+      if (!n) return;
+      const li = document.createElement('li');
+      li.textContent = n;
+      $('.decl').append(li);
+      toast('Added to the draft. Publish when it is ready.');
+    });
   };
   pages.SetupHealthScore = () => {
     const group = $('[aria-label="Sample person"]'), score = $('span', group.nextElementSibling), risk = leaves(group.nextElementSibling.nextElementSibling)[0], box = risk.parentElement;
     const color = [box.style.background, box.style.color];
     act(/^(Some|Few|Many) risks$/, (b, l) => {
       press(b);
-      const [n, r, bg, fg] = { Some: ['70', 'Moderate risk', ...color], Few: ['25', 'Low risk', '#e3f3ea', '#17603d'], Many: ['92', 'High risk', '#fce9e7', '#a61b12'] }[l.split(' ')[0]];
+      const [n, r, bg, fg] = { Some: ['70', 'Moderate', ...color], Few: ['92', 'Good', '#e3f3ea', '#17603d'], Many: ['25', 'Low', '#fce9e7', '#a61b12'] }[l.split(' ')[0]];
       score.textContent = n;
       risk.textContent = r;
       box.style.background = bg;
       box.style.color = fg;
     });
   };
-  pages.PatientQuestionnaire = () => act('Send the form again', () => toast('The form is sent again (demo only).'));
+  pages.PatientQuestionnaire = () => {
+    act('Send the form again', () => toast('The form is sent again (demo only).'));
+    $('#qf').addEventListener('input', () => {
+      if ($('#qf').selectedIndex === 0) return;
+      toast('Ramon Delgado has no answers in the old questionnaire.');
+      $('#qf').selectedIndex = 0;
+    });
+  };
   pages.MyProfile = () => {
     act('Log out', () => { location.href = '../index.html'; });
     act('Change the picture', () => toast('A file window opens here in the real system.'));
@@ -1152,8 +1647,167 @@
     });
   };
 
+  /* ---------- Tracker items of 22 Dec 2026: PEME-31, PEME-47, PEME-48, CARE-10, CARE-11, HOME-05.
+     These run after the page's own code. actFirst wins over the page's own buttons. ---------- */
+  const actFirst = (test, fn) => acts.unshift([test, fn]);
+  const extras = {};
+  const LB = { done: 12, total: 48, crDone: 2, crTotal: 6 };
+  const lbCount = () => {
+    const mine = Object.values(S.lookback || {});
+    return { done: LB.done + mine.length, cr: LB.crDone + mine.filter(x => x.cr).length };
+  };
+  const today = () => '18 Jan 2027';
+
+  /* CARE-11: Look-back review */
+  extras.CareOpsLookback = () => {
+    S.lookback = S.lookback || {};
+    const rows = $$('tbody tr'), name = r => txt(leaves(r.children[0])[0]), cr = r => r.dataset.cr === 'true', done = r => !!S.lookback[name(r)];
+    const T = { All: () => true, 'Clinical review': r => cr(r) && !done(r), 'Red only': r => !cr(r) && !done(r), Reviewed: done };
+    let tab = 'All';
+    const run = filters({ rows, tests: [r => T[tab](r)], empty: 'Nobody here in the sample list.' });
+    function draw() {
+      const c = lbCount();
+      $('#lb-done').textContent = `${c.done} of ${LB.total} reviewed`;
+      $('#lb-split').textContent = `Clinical review: ${c.cr} of ${LB.crTotal}. Red only: ${c.done - c.cr} of ${LB.total - LB.crTotal}.`;
+      $('#lb-bar').style.width = c.done / LB.total * 100 + '%';
+      const days = Math.ceil((LB.total - c.done) / 20);
+      $('#lb-pace').textContent = (c.done === LB.total ? 'Everyone is reviewed. ' : `At about 20 reviews a day, the rest takes about ${days} working day${days > 1 ? 's' : ''}. `) + 'Clinical review (CR) results are reviewed by Ms. Mikaela first.';
+      rows.forEach(r => {
+        const x = S.lookback[name(r)];
+        r.querySelector('.lb-out').textContent = x ? `${x.how}. ${x.note}` : 'Not reviewed';
+        const b = $('button', r);
+        b.textContent = x ? 'Reviewed' : 'Review';
+        b.disabled = !!x;
+      });
+      countTabs('Filter look-back', rows, (r, k) => T[k](r));
+      run();
+    }
+    act(/^(All|Clinical review|Red only|Reviewed) \(\d+\)$/, b => { press(b); tab = tabKey(b); run(); });
+    act('Review', async b => {
+      const r = b.closest('tr'), n = name(r);
+      const v = await ask({
+        title: 'Look-back review: ' + n,
+        text: [txt(r.children[1]).replace(/ (Red|Orange|Green)( CR)?$/, '') + ', ' + txt(r.children[2]) + '.', cr(r) ? 'Clinical review: Ms. Mikaela reviews this one.' : 'Contact the person, then record what happened.'],
+        pick: ['What happened', ['Contacted, re-test needed', 'Contacted, already treated', 'Contacted, no action needed', 'Not reachable', 'Left the company']],
+        field: 'Note', ok: 'Save review'
+      });
+      if (!v) return;
+      S.lookback[n] = { how: v[0], note: v[1], cr: cr(r) };
+      log(`Look-back review of ${n}: ${v[0].toLowerCase()}`, 'Care Ops', cr(r) ? 'Clinical reviewer' : 'Andrea Salonga');
+      save();
+      draw();
+      toast(v[0] === 'Contacted, re-test needed' ? `Saved. A follow-up for ${n} is added in This week.` : 'Saved. The review is in the history of the user.');
+    });
+    draw();
+  };
+  extras.Company = () => {
+    const sd = $('#sd'), lb = $('#lb');
+    act(/^Save/, () => {
+      if (dateOf(lb.value) && dateOf(sd.value) && dateOf(lb.value) >= dateOf(sd.value)) { lb.focus(); return toast('The look-back date must be before the start date.'); }
+      rememberForm();
+      log('Changed the care program dates', 'Corporate', 'Admin staff');
+      toast('Saved. The start date stays the same, so Home alerts and KPIs do not change.');
+    });
+  };
+
+  /* HOME-05 and the look-back progress on Home */
+  extras.Home = () => {
+    $('#lb-home').textContent = `${lbCount().done} of ${LB.total}`;
+    const per = $('#p'), helped = () => {
+      const i = per.selectedIndex;
+      $('#helped-n').textContent = [17, 21, 38][i];
+      $('#helped-sub').textContent = ['this month, 9 days on average', 'last month, 11 days on average', 'this year, 10 days on average'][i];
+    };
+    per.addEventListener('input', helped);
+    helped();
+  };
+
+  /* PEME-47: name check before the values are read */
+  extras.PemeAnalyse = () => {
+    const r = $('.name-check tr[data-mismatch]'), msg = $('#nc-msg');
+    let open = !!r;
+    const close = (html, text) => {
+      open = false;
+      $('.nc-state', r).innerHTML = html;
+      r.lastElementChild.textContent = '';
+      msg.className = 'lab-muted';
+      msg.textContent = text;
+    };
+    actFirst('Next: check the values', () => (open ? (toast('Check the file of another name first.'), r.scrollIntoView({ block: 'center' })) : go('PemeReview')));
+    actFirst('Remove this file', () => {
+      close('<span class="lv lv-none"><span>Removed</span></span>', 'The file of another person was removed. Ask the clinic for the right X-ray.');
+      log('Removed a PEME file with another name (Chest X-ray.png)', 'PEME bookings');
+    });
+    actFirst('Same person, continue', async () => {
+      const v = await ask({ title: 'Same person?', text: 'The name and birthday on the file are different from the booking. Say why it is still the same person. This is kept in the history.', field: 'Reason', ok: 'Continue' });
+      if (!v) return;
+      close('<span class="lv lv-orange"><span>Checked by staff</span></span>', 'Checked. The reason is kept in the history of the booking.');
+      log(`Kept a PEME file with another name: ${v}`, 'PEME bookings');
+    });
+  };
+
+  /* PEME-31 and PEME-48: decimals and the tests in words */
+  extras.PemeReview = () => {
+    for (const id of ['vh', 'vw']) {
+      const f = $('#' + id);
+      f?.addEventListener('input', () => f.setAttribute('aria-invalid', !/^\d+(\.\d+)?$/.test(f.value.trim())));
+    }
+    $$('.other-tests select').forEach(s => s.addEventListener('input', () => s.classList.toggle('ot-flag', s.selectedIndex > 0)));
+    $$('.other-tests select').forEach(s => s.classList.toggle('ot-flag', s.selectedIndex > 0));
+  };
+
+  /* CARE-10: close a flag with a reason, follow-up results never overwrite the booking */
+  const REASONS = ['Follow-up result is normal', 'Treated by own doctor', 'Doctor reviewed, no action needed', 'Patient declined', 'Other'];
+  extras.PatientPeme = () => {
+    const hist = $('.fl-history'), add = t => { const li = document.createElement('li'); li.textContent = `${today()}: ${t}`; hist.prepend(li); };
+    actFirst('Close flag', async b => {
+      const r = b.closest('tr'), test = txt(r.children[0]), isCr = r.dataset.cr === 'true';
+      const v = await ask({ title: (isCr ? 'Close the clinical review: ' : 'Close the flag: ') + test, text: isCr ? 'Only the clinical reviewer (Ms. Mikaela) closes a CR flag. It is internal and not shown in the app.' : 'A note is enough as proof. Add a follow-up result if there is one.', pick: ['Reason', REASONS], field: 'Note', ok: 'Close flag' });
+      if (!v) return;
+      r.querySelector('.fl-state').textContent = `Closed today: ${v[0].toLowerCase()}`;
+      b.disabled = true;
+      b.textContent = 'Closed';
+      add(`${test} flag closed by ${isCr ? 'Ms. Mikaela (clinical reviewer)' : 'Andrea Salonga'}. ${v[0]}. ${v[1]}`);
+      log(`Closed the ${test} flag of Ramon Delgado: ${v[0].toLowerCase()}`, 'User details', isCr ? 'Clinical reviewer' : 'Andrea Salonga');
+      toast('The flag is closed. It is kept in the flag history.');
+    });
+    actFirst('Add a follow-up result', async () => {
+      const v = await ask({ title: 'Add a follow-up result', text: 'For a re-test after the PEME. It is saved as a new result with its own date. The original PEME booking is not changed.', pick: ['Test', ['Fasting glucose', 'Creatinine', 'Total cholesterol']], field: 'Result and date, for example 95 mg/dL on 2 Feb 2027', ok: 'Add result' });
+      if (!v) return;
+      add(`Follow-up result added for ${v[0]}: ${v[1]}. The flag can now be closed with "Follow-up result is normal".`);
+      log(`Added a follow-up result for ${v[0]} of Ramon Delgado`, 'User details');
+      toast('Follow-up result added. The PEME booking is not changed.');
+    });
+  };
+
+  /* CARE-10: Goal completed in the health plan */
+  extras.HealthPlan = () => {
+    const goals = $$('table').find(t => /Goals/.test(t.getAttribute('aria-label') || '') || $$('th', t).some(h => txt(h) === 'Time frame'));
+    if (!goals) return;
+    $$('tbody tr', goals).forEach(r => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'lab-plain goal-done';
+      b.textContent = 'Goal completed';
+      const div = document.createElement('div');
+      div.append(b);
+      r.lastElementChild.append(div);
+    });
+    actFirst('Goal completed', async b => {
+      const r = b.closest('tr'), goal = txt(r.querySelector('th[scope=row]') || r.children[1]);
+      const v = await ask({ title: 'Goal completed: ' + goal, pick: ['Why', ['Target reached', 'Doctor stopped the goal', 'Patient stopped', 'Replaced by a new goal']], field: 'Note', ok: 'Save' });
+      if (!v) return;
+      b.disabled = true;
+      b.textContent = 'Completed today';
+      log(`Marked the goal "${goal}" of Ramon Delgado as completed: ${v[0].toLowerCase()}`, 'Health plan');
+      toast('The goal is completed. Reminders for it stop. It stays in the history.');
+    });
+  };
+
   try {
+    if (/^(Main|HealthPlan|Patient(Edit|History|Peme|Questionnaire))$/.test(page) && S.view === 'Admin') $('main a[href="MyProfile.html"]').textContent = 'Admin staff';
     pages[page]?.();
+    extras[page]?.();
     if (page !== 'index') { restoreForm(); badge(); }
   } catch (err) {
     console.error('demo.js', page, err);
